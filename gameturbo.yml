@@ -1,0 +1,111 @@
+name: Build GameTurbo APK
+
+# วางไฟล์นี้ที่ .github/workflows/gameturbo.yml
+# ใส่ไฟล์ gameturbo.html (หน้าเว็บของแผง) และ gameturbo-icon.png (ไอคอน) ไว้ที่รากของ repo
+# ถ้าไม่มี gameturbo.html จะใช้ index.html แทน
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "gameturbo.html"
+      - "index.html"
+      - "gameturbo-icon.png"
+      - ".github/workflows/gameturbo.yml"
+
+permissions:
+  contents: write
+
+env:
+  APP_NAME: GameTurbo
+  APP_ID: com.gameasistant.turbo
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Prepare web files
+        run: |
+          mkdir -p www
+          if [ -f gameturbo.html ]; then
+            cp gameturbo.html www/index.html
+          elif [ -f index.html ]; then
+            cp index.html www/index.html
+          else
+            echo "::error::ไม่พบ gameturbo.html หรือ index.html ที่รากของ repo"
+            exit 1
+          fi
+
+      - name: Install Capacitor
+        run: |
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+
+      - name: Create Android project
+        run: |
+          npx cap init "$APP_NAME" "$APP_ID" --web-dir=www
+          npx cap add android
+          npx cap sync android
+
+      - name: Set app icon
+        run: |
+          if [ -f gameturbo-icon.png ]; then
+            RES=android/app/src/main/res
+            rm -rf "$RES"/mipmap-anydpi-v26
+            for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+              dir="$RES/mipmap-${d%%:*}"
+              size="${d##*:}"
+              mkdir -p "$dir"
+              for n in ic_launcher ic_launcher_round ic_launcher_foreground; do
+                convert gameturbo-icon.png -resize ${size}x${size} "$dir/$n.png"
+              done
+            done
+          else
+            echo "ไม่พบ gameturbo-icon.png ใช้ไอคอนเริ่มต้นแทน"
+          fi
+
+      - name: Allow landscape and portrait
+        run: |
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          sed -i 's|<activity|<activity android:screenOrientation="fullSensor"|' "$MANIFEST"
+
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Rename APK
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk "GameTurbo.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameTurbo-apk
+          path: GameTurbo.apk
+
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: gameturbo-latest
+          name: GameTurbo (latest build)
+          files: GameTurbo.apk
